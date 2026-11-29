@@ -1,11 +1,10 @@
 import { useState, useMemo } from 'react'
-import SessionResearch from './SessionResearch.jsx'
-import { getResearchLevels } from '../lib/sessionResearch.js'
 import { marketDateStr } from '../lib/massive.js'
+import { filterRegularSession } from '../lib/premarket.js'
 import { Card, SLabel, Heading, Fld, Btn, Pill, Tip } from './ui.jsx'
 import { buildLevelMap, calcFibs } from '../lib/levels.js'
 import { requestNotificationPermission, Sounds } from '../lib/alerts.js'
-import { LIME, RED, YELLOW, BLUE, PURPLE, ORANGE, MONO, BORDER, LEVEL_COLORS, f2, getSession } from '../constants.js'
+import { LIME, RED, YELLOW, BLUE, PURPLE, ORANGE, MONO, BORDER, LEVEL_COLORS, f2, getETMins, getSession } from '../constants.js'
 
 const TYPE_COLORS = {
   'pivot': '#888',
@@ -176,7 +175,7 @@ function SetupBadge({ quality, nearestAbove, nearestBelow, price, atr, vwapData,
   )
 }
 
-export default function Levels({ liveData, ticker, onSelectTicker, orbHigh, orbLow, settings, onSettingsChange, mtfAlignment, putThesis }) {
+export default function Levels({ liveData, ticker, settings, onSettingsChange, mtfAlignment, putThesis }) {
   const [customLabel, setCustomLabel] = useState('')
   const [customPrice, setCustomPrice] = useState('')
   const [customLevelsByTicker, setCustomLevelsByTicker] = useState({})
@@ -191,11 +190,34 @@ export default function Levels({ liveData, ticker, onSelectTicker, orbHigh, orbL
   const contextMatches = liveData?.dataTicker === ticker
   const { price, vwapData, prevDay, weeklyData, pivots, sdZones } = contextMatches ? liveData : {}
 
+  const marketDate = marketDateStr()
+  const openingRangeComplete = getETMins() >= 585
+  const sessionBars = contextMatches && !liveData.isHistoricalFallback ? liveData.intradayBars : null
+  const openingRange = useMemo(() => {
+    if (!openingRangeComplete || !sessionBars?.length) return null
+    const openingBars = filterRegularSession(sessionBars)
+      .filter(bar => marketDateStr(new Date(bar.t)) === marketDate)
+      .slice(0, 15)
+    if (openingBars.length !== 15) return null
+    const first = openingBars[0].t
+    const openTime = new Date(first).toLocaleTimeString('en-GB', {
+      timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit',
+    })
+    if (openTime !== '09:30' || !openingBars.every((bar, index) =>
+      bar.t === first + index * 60_000 && Number.isFinite(bar.h) && Number.isFinite(bar.l)
+    )) return null
+    return {
+      high: Math.max(...openingBars.map(bar => bar.h)),
+      low: Math.min(...openingBars.map(bar => bar.l)),
+    }
+  }, [marketDate, openingRangeComplete, sessionBars])
+  const orbHigh = openingRange?.high ?? null
+  const orbLow = openingRange?.low ?? null
+
   // Auto-compute Fibonacci from best available range: OR high/low → prev day → none
   const autoFibs = useMemo(() => {
-    const oh = parseFloat(orbHigh), ol = parseFloat(orbLow)
-    if (!isNaN(oh) && !isNaN(ol) && oh > ol) {
-      return { fibs: calcFibs(oh, ol), source: `OR ($${f2(ol)} — $${f2(oh)})` }
+    if (orbHigh !== null && orbLow !== null && orbHigh > orbLow) {
+      return { fibs: calcFibs(orbHigh, orbLow), source: `15-minute opening range ($${f2(orbLow)} — $${f2(orbHigh)})` }
     }
     if (prevDay?.high && prevDay?.low && prevDay.high > prevDay.low) {
       return { fibs: calcFibs(prevDay.high, prevDay.low), source: `prior day range ($${f2(prevDay.low)} — $${f2(prevDay.high)})` }
@@ -204,24 +226,20 @@ export default function Levels({ liveData, ticker, onSelectTicker, orbHigh, orbL
   }, [orbHigh, orbLow, prevDay])
 
   const session = getSession()
-  const marketDate = marketDateStr()
-  const researchLevels = useMemo(() => getResearchLevels(ticker, marketDate).map(level => ({
-    price: level.price, label: `Research: ${level.label}`,
-  })), [ticker, marketDate])
   const levelMap = useMemo(() => buildLevelMap(price, {
     pivots,
     fibs: autoFibs?.fibs ?? null,
     vwapData,
     prevDay,
     weeklyData,
-    orbHigh: parseFloat(orbHigh) || null,
-    orbLow: parseFloat(orbLow) || null,
+    orbHigh,
+    orbLow,
     sdZones,
-    customLevels: [...researchLevels, ...customLevels],
+    customLevels,
     volProfile: liveData?.volProfile,
     atr: liveData?.atr,
     session,
-  }), [price, pivots, autoFibs, vwapData, prevDay, weeklyData, orbHigh, orbLow, sdZones, customLevels, researchLevels, liveData?.volProfile, liveData?.atr, session])
+  }), [price, pivots, autoFibs, vwapData, prevDay, weeklyData, orbHigh, orbLow, sdZones, customLevels, liveData?.volProfile, liveData?.atr, session])
 
   const { levels, nearestAbove, nearestBelow, setupQuality, blueSkyUp, blueSkyDown } = levelMap
 
@@ -277,8 +295,6 @@ export default function Levels({ liveData, ticker, onSelectTicker, orbHigh, orbL
         </div>
       </div>
 
-      {/* Active put thesis banner */}
-      <SessionResearch ticker={ticker} onSelectTicker={onSelectTicker} />
       {putThesis?.trigger != null && (() => {
         const triggered = price != null && price <= putThesis.trigger
         return (
